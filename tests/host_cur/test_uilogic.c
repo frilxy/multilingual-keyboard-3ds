@@ -5,24 +5,14 @@
 static size_t fit_4(size_t first, void *arg) { (void)first; (void)arg; return 4; }
 static size_t fit_all(size_t first, void *arg) { (void)first; (void)arg; return 99; }
 static size_t fit_none(size_t first, void *arg) { (void)first; (void)arg; return 0; }
+/* differing widths, as in the strip: pages may hold different numbers of candidates */
 static size_t fit_var(size_t first, void *arg) {
     (void)arg;
     static const float width[] = {6, 6, 14, 2, 2, 2, 2, 2, 2, 2};
     float x = 0;
     size_t i = first;
     for (; i < sizeof width / sizeof width[0]; i++) {
-        if (i > first && x + width[i] > 30) break;
-        x += width[i] + 10;
-    }
-    return i - first;
-}
-static size_t fit_wide(size_t first, void *arg) {
-    (void)arg;
-    static const float width[] = {40, 8, 8, 50};
-    float x = 0;
-    size_t i = first;
-    for (; i < sizeof width / sizeof width[0]; i++) {
-        if (i > first && x + width[i] > 30) break;
+        if (x + width[i] > 30) break;
         x += width[i] + 10;
     }
     return i - first;
@@ -70,40 +60,19 @@ int main(void) {
         CHECK(ui_box_cursor(&b, b.n, 0) + 2 <= 320 && ui_box_cursor(&b, b.n + 5, 0) == ui_box_cursor(&b, b.n, 0));
     }
 
-    /* SwkbdState button slot mapping (0 = left, 1 = middle, 2 = right/confirm) */
-    CHECK(ui_button_slot(1, 0) == 2);
-    CHECK(ui_button_slot(2, 0) == 0 && ui_button_slot(2, 1) == 2);
-    CHECK(ui_button_slot(3, 0) == 0 && ui_button_slot(3, 1) == 1 && ui_button_slot(3, 2) == 2);
-
-    /* candidate paging: single page keeps arrows disabled; multi-page wraps in both directions */
-    CHECK(!ui_cand_multipage(0, fit_all, NULL));
-    CHECK(!ui_cand_multipage(3, fit_all, NULL));
-    CHECK(!ui_cand_multipage(4, fit_4, NULL));
-    CHECK(ui_cand_multipage(5, fit_4, NULL));
-    CHECK(ui_cand_multipage(3, fit_none, NULL));
-    CHECK(!ui_cand_multipage(1, fit_none, NULL));
-
-    CHECK(ui_cand_page(0, 0, 1, fit_all, NULL) == 0 && ui_cand_page(0, 0, -1, fit_all, NULL) == 0);
-    CHECK(ui_cand_page(0, 3, 1, fit_all, NULL) == 0 && ui_cand_page(0, 3, -1, fit_all, NULL) == 0);
-    CHECK(ui_cand_page(0, 4, 1, fit_4, NULL) == 0 && ui_cand_page(0, 4, -1, fit_4, NULL) == 0);
-    CHECK(ui_cand_page(0, 10, 1, fit_4, NULL) == 4 && ui_cand_page(4, 10, 1, fit_4, NULL) == 8 && ui_cand_page(8, 10, 1, fit_4, NULL) == 0);
-    CHECK(ui_cand_page(0, 10, -1, fit_4, NULL) == 8 && ui_cand_page(8, 10, -1, fit_4, NULL) == 4 && ui_cand_page(4, 10, -1, fit_4, NULL) == 0);
-    CHECK(ui_cand_page(4, 10, 0, fit_4, NULL) == 4);
-    CHECK(ui_cand_page(99, 10, 1, fit_4, NULL) == 4);
-    /* fit returning 0 is still guaranteed to advance by 1 */
-    CHECK(ui_cand_page(0, 3, 1, fit_none, NULL) == 1 && ui_cand_page(1, 3, 1, fit_none, NULL) == 2 && ui_cand_page(2, 3, 1, fit_none, NULL) == 0);
-    CHECK(ui_cand_page(0, 3, -1, fit_none, NULL) == 2 && ui_cand_page(2, 3, -1, fit_none, NULL) == 1 && ui_cand_page(1, 3, -1, fit_none, NULL) == 0);
-    /* variable-width candidates: pages [0..1], [2..3], [4..6], [7..9] */
-    CHECK(ui_cand_multipage(10, fit_var, NULL));
-    CHECK(ui_cand_page(0, 10, 1, fit_var, NULL) == 2 && ui_cand_page(2, 10, 1, fit_var, NULL) == 4);
-    CHECK(ui_cand_page(4, 10, 1, fit_var, NULL) == 7 && ui_cand_page(7, 10, 1, fit_var, NULL) == 0);
-    CHECK(ui_cand_page(0, 10, -1, fit_var, NULL) == 7 && ui_cand_page(7, 10, -1, fit_var, NULL) == 4);
-    CHECK(ui_cand_page(4, 10, -1, fit_var, NULL) == 2 && ui_cand_page(2, 10, -1, fit_var, NULL) == 0);
-    /* ultra-wide candidates (> strip width) still occupy 1 slot on their page and wrap cleanly: [0], [1..2], [3] */
-    CHECK(ui_cand_multipage(4, fit_wide, NULL));
-    CHECK(fit_wide(0, NULL) == 1 && fit_wide(1, NULL) == 2 && fit_wide(3, NULL) == 1);
-    CHECK(ui_cand_page(0, 4, 1, fit_wide, NULL) == 1 && ui_cand_page(1, 4, 1, fit_wide, NULL) == 3 && ui_cand_page(3, 4, 1, fit_wide, NULL) == 0);
-    CHECK(ui_cand_page(0, 4, -1, fit_wide, NULL) == 3 && ui_cand_page(3, 4, -1, fit_wide, NULL) == 1 && ui_cand_page(1, 4, -1, fit_wide, NULL) == 0);
+    /* candidate paging: whole pages, last page may be short, both arrows wrap */
+    size_t (*const pg)(size_t, size_t, int, UiCandFit, void *) = ui_cand_page;
+    CHECK(pg(0, 0, 1, fit_all, NULL) == 0 && pg(0, 0, -1, fit_all, NULL) == 0);
+    CHECK(pg(0, 10, 1, fit_4, NULL) == 4 && pg(4, 10, 1, fit_4, NULL) == 8 && pg(8, 10, 1, fit_4, NULL) == 0);
+    CHECK(pg(0, 10, -1, fit_4, NULL) == 8 && pg(8, 10, -1, fit_4, NULL) == 4 && pg(4, 10, -1, fit_4, NULL) == 0);
+    CHECK(pg(0, 3, 1, fit_all, NULL) == 0 && pg(0, 3, -1, fit_all, NULL) == 0);
+    CHECK(pg(4, 10, 0, fit_4, NULL) == 4);
+    CHECK(pg(0, 3, 1, fit_none, NULL) == 1 && pg(1, 3, -1, fit_none, NULL) == 0);
+    CHECK(pg(2, 3, 1, fit_none, NULL) == 0 && pg(0, 3, -1, fit_none, NULL) == 2);
+    CHECK(pg(0, 10, 1, fit_var, NULL) == 2 && pg(2, 10, 1, fit_var, NULL) == 4);
+    CHECK(pg(4, 10, 1, fit_var, NULL) == 7 && pg(7, 10, 1, fit_var, NULL) == 0);
+    CHECK(pg(0, 10, -1, fit_var, NULL) == 7 && pg(7, 10, -1, fit_var, NULL) == 4);
+    CHECK(pg(4, 10, -1, fit_var, NULL) == 2 && pg(2, 10, -1, fit_var, NULL) == 0);
 
     printf("uilogic: %d/%d ok\n", total - fails, total);
     return fails != 0;

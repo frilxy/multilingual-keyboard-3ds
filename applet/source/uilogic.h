@@ -55,46 +55,35 @@ static inline float ui_box_cursor(const UiBoxes *b, int at, float reading_w) {
     return at >= b->n ? ui_box_x(b, b->n - 1) + b->pitch - 2 : ui_box_x(b, at);
 }
 
-/* SwkbdState.button_text[] / button_submits_text[] are indexed by SwkbdButton (0 = left, 1 = middle, 2 = right/confirm),
- * not 0..nbuttons-1: a 1-button dialog uses slot 2 and a 2-button dialog uses slots 0 and 2. */
-static inline int ui_button_slot(int nbuttons, int b) {
-    if (nbuttons <= 1) return 2;
-    if (nbuttons == 2) return b == 0 ? 0 : 2;
-    return b < 0 ? 0 : b > 2 ? 2 : b;
-}
-
-/* Candidate strip paging: fit(first, arg) returns how many candidates fit on a page starting at `first`
- * (0 is treated as 1 so an extra-wide candidate is still shown and never stalls paging).
- * ui_cand_multipage() is non-zero only when more than one page exists (single page keeps both arrows greyed/disabled).
- * When multiple pages exist, ui_cand_page() steps by whole pages and wraps at both ends. */
+/* Candidate strip paging: fit(first, arg) is how many candidates fit on a page starting at first.  A result of 0 is
+ * treated as 1, so one very wide candidate cannot stop the arrows.  step > 0 = next page, step < 0 = previous page;
+ * both wrap.  Returns the new first candidate (0 when there are no candidates). */
 typedef size_t (*UiCandFit)(size_t first, void *arg);
-static inline size_t ui_cand_step(size_t first, size_t count, UiCandFit fit, void *arg) {
-    if (first >= count) return 0;
-    size_t n = fit(first, arg);
-    if (!n) n = 1;
-    return first + n < count ? n : count - first;
-}
-static inline int ui_cand_multipage(size_t count, UiCandFit fit, void *arg) {
-    return count > 0 && ui_cand_step(0, count, fit, arg) < count;
-}
 static inline size_t ui_cand_page(size_t first, size_t count, int step, UiCandFit fit, void *arg) {
     if (!count) return 0;
-    if (first >= count) first = 0;
-    if (step == 0) return first;
-    if (!ui_cand_multipage(count, fit, arg)) return 0;
     if (step > 0) {
-        size_t n = ui_cand_step(first, count, fit, arg);
-        return first + n < count ? first + n : 0;   /* last page wraps to first */
+        size_t n = fit(first, arg);
+        if (!n) n = 1;
+        return first + n < count ? first + n : 0;   /* last page: back to the first */
     }
-    /* step < 0: previous page; from page 0 wraps to the last page */
-    size_t target = first == 0 ? count : first;
+    if (step == 0) return first;
+    if (first == 0) {                               /* on the first page: its predecessor is the last page */
+        size_t s = 0;
+        for (;;) {
+            size_t n = fit(s, arg);
+            if (!n) n = 1;
+            if (s + n >= count) return s;
+            s += n;
+        }
+    }
     size_t s = 0;
-    while (s < target) {
-        size_t n = ui_cand_step(s, count, fit, arg);
-        if (s + n >= target) return s;
+    while (s < first) {
+        size_t n = fit(s, arg);
+        if (!n) n = 1;
+        if (s + n >= first) return s;
         s += n;
     }
-    return 0;
+    return s;
 }
 
 #endif
