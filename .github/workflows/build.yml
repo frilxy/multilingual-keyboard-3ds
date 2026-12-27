@@ -1,0 +1,125 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version string used in the zip file name (for example 1.2-fix1)
+        required: true
+        default: 1.2-fix1
+      upstream:
+        description: Upstream release tag whose dictionaries are reused
+        required: true
+        default: v1.2
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tests
+        run: |
+          make -C ime test PYTHON=python3
+          make -C tests/host_cur
+          make -C tests/host_ime
+          make -C tests/host_snd
+          make -C tests/host
+
+  build-3ds:
+    needs: host-tests
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build applet and settings
+        run: |
+          make -C applet
+          make -C settings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3ds-build
+          path: |
+            applet/applet.elf
+            settings/ukbd-settings.3dsx
+          if-no-files-found: error
+
+  package:
+    needs: build-3ds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: 3ds-build
+          path: .
+      - name: Reuse the dictionaries of the upstream release
+        env:
+          UPSTREAM: ${{ inputs.upstream || 'v1.2' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o upstream.zip "https://github.com/hamsterb0t/multilingual-keyboard-3ds/releases/download/${UPSTREAM}/multilingual-keyboard-3ds-${UPSTREAM}.zip"
+          python3 - <<'PY'
+          import pathlib, shutil, zipfile
+          root = pathlib.Path('.')
+          with zipfile.ZipFile('upstream.zip') as z:
+              z.extractall('upstream')
+          d = root / 'upstream' / '3ds' / 'ukbd' / 'dict'
+          out = root / 'ime' / 'dict' / 'out'
+          out.mkdir(parents=True, exist_ok=True)
+          for f in d.glob('*.imd'):
+              shutil.copy(f, out)
+          src = root / 'ime' / 'dict' / 'sources'
+          notices = {
+              'LICENSE-mozc-ipadic.txt': 'mozc/README.txt',
+              'LICENSE-mozc.txt': 'mozc/LICENSE',
+              'LICENSE-jieba.txt': 'jieba/LICENSE',
+              'LICENSE-unihan.txt': 'unihan/license.txt',
+          }
+          for name, rel in notices.items():
+              (src / rel).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy(d / name, src / rel)
+          PY
+      - name: Make the release zip
+        env:
+          VERSION: ${{ inputs.version || '' }}
+        run: |
+          set -euo pipefail
+          v="${VERSION:-${GITHUB_REF_NAME#v}}"
+          python3 -I tools/make_release.py --version "$v" --dict ime/dict/out --dict-sources ime/dict/sources
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-zip
+          path: dist/multilingual-keyboard-3ds-v*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-zip
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          zip=$(ls dist/multilingual-keyboard-3ds-v*.zip | head -n1)
+          cat > notes.md <<'MD'
+          ## 修复
+
+          - 中文拼音等输入法的候选词超过一页时，候选栏的左右箭头现在可以整页翻动。在最后一页按右箭头会回到第一页，在第一页按左箭头会到最后一页。
+          - 翻页后点击候选词时，会提交当前页对应的候选。
+
+          主机端单元测试和 GitHub Actions 编译通过；尚未在真实 3DS 上验证。
+          MD
+          gh release create "$GITHUB_REF_NAME" "$zip" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md
